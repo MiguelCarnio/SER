@@ -1,7 +1,9 @@
 """Interface Tkinter do guarda-roupa, câmera e recomendações de combinação."""
 
 import threading
+import os
 import tkinter as tk
+from queue import Empty, SimpleQueue
 from tempfile import NamedTemporaryFile
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -37,7 +39,13 @@ class GuardaRoupaApp:
         self.root.title("Guarda-Roupa IA")
         self.root.geometry("1040x700")
         self.root.minsize(820, 600)
-        self.root.configure(bg="#f6f7f4")
+        self.root.configure(bg="#000000")
+
+        fundo = "#000000"
+        campo = "#000000"
+        texto = "#ffffff"
+        texto_muted = "#ffffff"
+        vermelho = "#e53935"
 
         self.imagem_selecionada = None
         self.imagem_temporaria = None
@@ -48,6 +56,11 @@ class GuardaRoupaApp:
         self.camera = None
         self.quadro_atual = None
         self.camera_after_id = None
+        self.serial_port = None
+        self.serial_thread = None
+        self.serial_ativo = True
+        self.eventos_arduino = SimpleQueue()
+        self.arduino_after_id = None
         self.analisando = False
 
         self._configurar_estilos()
@@ -56,69 +69,193 @@ class GuardaRoupaApp:
         self._atualizar_lista_roupas()
         self.root.protocol("WM_DELETE_WINDOW", self._fechar)
         self._conectar_camera()
+        self._conectar_arduino()
 
     def _configurar_estilos(self):
         """Define a paleta e os estilos compartilhados pelos widgets ttk."""
         estilo = ttk.Style(self.root)
         estilo.theme_use("clam")
-        estilo.configure("TFrame", background="#f6f7f4")
-        estilo.configure("TLabel", background="#f6f7f4", foreground="#252a27", font=("TkDefaultFont", 10))
-        estilo.configure("Title.TLabel", font=("TkDefaultFont", 21, "bold"), foreground="#252a27")
-        estilo.configure("Muted.TLabel", foreground="#737a75")
-        estilo.configure("Section.TLabel", font=("TkDefaultFont", 12, "bold"), foreground="#252a27")
-        estilo.configure("Accent.TButton", background="#536c5a", foreground="#ffffff", font=("TkDefaultFont", 10, "bold"), padding=(14, 10), borderwidth=0)
-        estilo.map("Accent.TButton", background=[("active", "#405747"), ("disabled", "#bbc2bc")])
-        estilo.configure("TButton", background="#e5e8e3", foreground="#252a27", padding=(10, 8), borderwidth=0)
-        estilo.map("TButton", background=[("active", "#d9ded8")])
-        estilo.configure("TCombobox", padding=7, fieldbackground="#ffffff")
+
+        fundo = "#000000"
+        superficie = "#000000"
+        campo = "#000000"
+        texto = "#ffffff"
+        texto_muted = "#ffffff"
+        vermelho = "#e53935"
+
+        estilo.configure("TFrame", background=fundo)
+        estilo.configure("TLabel", background=fundo, foreground=texto, font=("TkDefaultFont", 10))
+        estilo.configure("Title.TLabel", font=("TkDefaultFont", 22, "bold"), foreground=texto)
+        estilo.configure("Muted.TLabel", foreground=texto_muted)
+        estilo.configure("Section.TLabel", font=("TkDefaultFont", 11, "bold"), foreground=texto)
+
+        estilo.configure(
+            "Accent.TButton",
+            background="#000000",
+            foreground="#ffffff",
+            font=("TkDefaultFont", 10, "bold"),
+            padding=(18, 11),
+            relief="solid",
+            borderwidth=1,
+        )
+        estilo.map(
+            "Accent.TButton",
+            background=[("active", "#1a1a1a"), ("disabled", "#000000")],
+            foreground=[("disabled", "#777777")],
+        )
+        estilo.configure(
+            "TButton",
+            background="#000000",
+            foreground="#ffffff",
+            font=("TkDefaultFont", 10),
+            padding=(12, 9),
+            relief="solid",
+            borderwidth=1,
+        )
+        estilo.map(
+            "TButton",
+            background=[("active", "#1a1a1a")],
+            foreground=[("disabled", "#777777")],
+        )
+        estilo.configure(
+            "TCombobox",
+            padding=(10, 8),
+            fieldbackground="#000000",
+            background="#000000",
+            foreground="#ffffff",
+            selectbackground="#e53935",
+            selectforeground="#ffffff",
+            insertcolor="#ffffff",
+            bordercolor="#e53935",
+            lightcolor="#e53935",
+            darkcolor="#e53935",
+            arrowcolor="#ffffff",
+            relief="solid",
+            borderwidth=1,
+        )
+        estilo.map(
+            "TCombobox",
+            fieldbackground=[("readonly", "#000000")],
+            background=[("readonly", "#000000")],
+            foreground=[("readonly", "#ffffff")],
+            bordercolor=[("active", "#ff5252")],
+            arrowcolor=[("active", "#ff5252")],
+        )
+        self.root.option_add("*TCombobox*Listbox.background", "#000000")
+        self.root.option_add("*TCombobox*Listbox.foreground", "#ffffff")
+        self.root.option_add("*TCombobox*Listbox.selectBackground", "#e53935")
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+        estilo.configure("TSeparator", background=vermelho)
 
     def _montar_interface(self):
         """Constrói a área da câmera e os controles de resultado e combinação."""
-        principal = ttk.Frame(self.root, padding=(24, 20, 24, 22))
+        principal = ttk.Frame(self.root, padding=(28, 24, 28, 24))
         principal.pack(fill="both", expand=True)
 
         topo = ttk.Frame(principal)
-        topo.pack(fill="x", pady=(0, 18))
+        topo.pack(fill="x", pady=(0, 20))
         ttk.Label(topo, text="Meu guarda-roupa", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(topo, text="Mostre uma peça à câmera para analisar e combinar.", style="Muted.TLabel").pack(anchor="w", pady=(3, 0))
+        ttk.Label(
+            topo,
+            text="Mostre uma peça à câmera e deixe a IA ajudar a montar o look.",
+            style="Muted.TLabel",
+        ).pack(anchor="w", pady=(5, 0))
 
         conteudo = ttk.Frame(principal)
         conteudo.pack(fill="both", expand=True)
-        conteudo.columnconfigure(0, weight=6, minsize=380)
-        conteudo.columnconfigure(1, weight=4, minsize=300)
+        conteudo.columnconfigure(0, weight=6, minsize=390)
+        conteudo.columnconfigure(1, weight=4, minsize=320)
         conteudo.rowconfigure(0, weight=1)
 
-        esquerda = ttk.Frame(conteudo)
-        esquerda.grid(row=0, column=0, sticky="nsew", padx=(0, 18))
-        direita = ttk.Frame(conteudo)
-        direita.grid(row=0, column=1, sticky="nsew", padx=(18, 0))
+        esquerda = tk.Frame(
+            conteudo,
+            bg="#000000",
+            highlightbackground="#e53935",
+            highlightthickness=1,
+            padx=16,
+            pady=16,
+        )
+        esquerda.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
 
-        ttk.Label(esquerda, text="Câmera ao vivo", style="Section.TLabel").pack(anchor="w", pady=(0, 9))
-        self.preview = tk.Label(esquerda, text="Conectando à câmera...", bg="#252a27", fg="#f6f7f4", font=("TkDefaultFont", 11), justify="center")
+        direita = tk.Frame(
+            conteudo,
+            bg="#000000",
+            highlightbackground="#e53935",
+            highlightthickness=1,
+            padx=18,
+            pady=16,
+        )
+        direita.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
+
+        ttk.Label(esquerda, text="Câmera ao vivo", style="Section.TLabel", background="#000000").pack(anchor="w", pady=(0, 10))
+        self.preview = tk.Label(
+            esquerda,
+            text="Conectando à câmera...",
+            bg="#000000",
+            fg="#ffffff",
+            font=("TkDefaultFont", 11),
+            justify="center",
+            relief="solid",
+            borderwidth=1,
+            highlightbackground="#e53935",
+            highlightthickness=1,
+        )
         self.preview.pack(fill="both", expand=True)
 
-        self.botao_analisar = ttk.Button(esquerda, text="Tirar foto e analisar", style="Accent.TButton", command=self._analisar)
-        self.botao_analisar.pack(fill="x", pady=(10, 0))
+        self.botao_analisar = ttk.Button(
+            esquerda,
+            text="Tirar foto e analisar",
+            style="Accent.TButton",
+            command=self._analisar,
+        )
+        self.botao_analisar.pack(fill="x", pady=(12, 0), ipady=2)
 
-        ttk.Label(direita, text="Resultado", style="Section.TLabel").pack(anchor="w")
-        self.status = ttk.Label(direita, text="A câmera será iniciada automaticamente.", style="Muted.TLabel", wraplength=330)
-        self.status.pack(anchor="w", pady=(6, 12))
+        ttk.Label(direita, text="Resultado", style="Section.TLabel", background="#000000").pack(anchor="w")
+        self.status = ttk.Label(
+            direita,
+            text="A câmera será iniciada automaticamente.",
+            style="Muted.TLabel",
+            background="#000000",
+            foreground="#ffffff",
+            wraplength=330,
+        )
+        self.status.pack(anchor="w", pady=(7, 10))
 
-        self.resultado = tk.Text(direita, height=9, wrap="word", bg="#ffffff", fg="#303632", relief="flat", padx=10, pady=9, font=("TkDefaultFont", 10), state="disabled")
+        self.resultado = tk.Text(
+            direita,
+            height=8,
+            wrap="word",
+            bg="#000000",
+            fg="#ffffff",
+            relief="solid",
+            borderwidth=1,
+            highlightthickness=1,
+            highlightbackground="#e53935",
+            padx=12,
+            pady=11,
+            font=("TkDefaultFont", 10),
+            state="disabled",
+        )
         self.resultado.pack(fill="both", expand=True)
 
         separador = ttk.Separator(direita)
-        separador.pack(fill="x", pady=13)
-        ttk.Label(direita, text="Combinar com outra peça", style="Section.TLabel").pack(anchor="w")
-        ttk.Label(direita, text="Escolha a peça e o clima para montar o look.", style="Muted.TLabel").pack(anchor="w", pady=(4, 8))
+        separador.pack(fill="x", pady=14)
+        ttk.Label(direita, text="Combinar com outra peça", style="Section.TLabel", background="#000000").pack(anchor="w")
+        ttk.Label(
+            direita,
+            text="Escolha uma peça e o clima para montar o look.",
+            style="Muted.TLabel",
+            background="#000000",
+            foreground="#ffffff",
+        ).pack(anchor="w", pady=(5, 8))
 
-        ttk.Label(direita, text="Clima", style="Muted.TLabel").pack(anchor="w", pady=(4, 3))
+        ttk.Label(direita, text="Clima", style="Muted.TLabel", background="#000000", foreground="#ffffff").pack(anchor="w", pady=(2, 4))
         self.seletor_clima = ttk.Combobox(
             direita,
             state="readonly",
             values=("Calor", "Ameno", "Frio"),
         )
-        self.seletor_clima.pack(fill="x", pady=(0, 9))
+        self.seletor_clima.pack(fill="x", pady=(0, 10))
 
         linha_combo = ttk.Frame(direita)
         linha_combo.pack(fill="x")
@@ -128,7 +265,15 @@ class GuardaRoupaApp:
         self.botao_combinar = ttk.Button(linha_combo, text="Comparar", style="Accent.TButton", command=self._combinar)
         self.botao_combinar.pack(side="right")
 
-        self.foto_combinacao_label = tk.Label(direita, bg="#f6f7f4", height=4)
+        self.foto_combinacao_label = tk.Label(
+            direita,
+            bg="#000000",
+            height=4,
+            relief="solid",
+            borderwidth=1,
+            highlightthickness=1,
+            highlightbackground="#e53935",
+        )
         self.foto_combinacao_label.pack(fill="x", pady=(10, 0))
         self._definir_resultado("Os detalhes da peça aparecerão aqui.")
 
@@ -223,6 +368,45 @@ class GuardaRoupaApp:
         self._definir_status("Câmera conectada.")
         self._atualizar_rotulo_acao()
         self._atualizar_camera()
+
+    def _conectar_arduino(self):
+        """Abre a porta serial configurada e aguarda comandos CAPTURE do Arduino."""
+        try:
+            import serial
+        except ImportError:
+            self._definir_status("Integração Arduino indisponível: instale pyserial.", erro=True)
+            return
+
+        porta = os.getenv("ARDUINO_PORT", "/dev/ttyACM0")
+        baud = int(os.getenv("ARDUINO_BAUD", "115200"))
+        try:
+            self.serial_port = serial.Serial(porta, baud, timeout=0.2)
+            threading.Thread(target=self._ler_serial_arduino, daemon=True).start()
+            self.arduino_after_id = self.root.after(50, self._processar_eventos_arduino)
+            self._definir_status("Arduino conectado. Aperte o botão no pino 13.")
+        except Exception as exc:
+            self._definir_status(f"Arduino não encontrado em {porta}: {exc}", erro=True)
+
+    def _ler_serial_arduino(self):
+        """Lê mensagens da serial sem bloquear a interface gráfica."""
+        while self.serial_ativo and self.serial_port and self.serial_port.is_open:
+            try:
+                linha = self.serial_port.readline().decode("utf-8", errors="ignore").strip()
+            except Exception:
+                break
+            if linha == "CAPTURE":
+                self.eventos_arduino.put(True)
+
+    def _processar_eventos_arduino(self):
+        """Encaminha sinais recebidos da serial para a ação principal da interface."""
+        while True:
+            try:
+                self.eventos_arduino.get_nowait()
+            except Empty:
+                break
+            self._analisar()
+        if self.root.winfo_exists():
+            self.arduino_after_id = self.root.after(50, self._processar_eventos_arduino)
 
     def _atualizar_camera(self):
         """Lê e agenda o próximo quadro para manter o preview ao vivo."""
@@ -445,7 +629,15 @@ class GuardaRoupaApp:
         self._atualizar_lista_roupas()
 
     def _fechar(self):
-        """Cancela o ciclo da webcam, libera recursos e fecha a janela."""
+        """Cancela ciclos, libera recursos e fecha a janela."""
+        self.serial_ativo = False
+        if self.arduino_after_id is not None:
+            self.root.after_cancel(self.arduino_after_id)
+        if self.serial_port is not None:
+            try:
+                self.serial_port.close()
+            except Exception:
+                pass
         if self.camera_after_id is not None:
             self.root.after_cancel(self.camera_after_id)
         if self.camera is not None:
